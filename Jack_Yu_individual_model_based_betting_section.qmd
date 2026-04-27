@@ -1,0 +1,583 @@
+---
+title: "66-155 Final Project - Individual Model-Based Betting Section"
+author: "Jack Yu [jacky2]"
+format:
+  pdf:
+    colorlinks: true
+editor: visual
+---
+
+# Individual Model-Based Betting: NBA Moneyline Bets
+
+**Author:** Jack Yu
+
+**Group strategy:** Our group focused on Basketball-NBA moneyline bets. We used model-estimated win probabilities to compare against betting-market break-even probabilities, and we planned to size wagers using the Kelly criterion.
+
+**Bets selected:**
+
+(NBA) Moneyline: Knicks at Hawks. Knicks Win (-130), Hawks Win (+110).
+
+(NBA) Moneyline: Nuggets at Timberwolves. Nuggets Win (-122), Timberwolves Win (+102).
+
+(NBA) Moneyline: Thunder at Suns. Thunder Win (-395), Suns Win (+310).
+
+## 1. Prediction task
+
+For my individual model-based betting section, I focused on predicting NBA Moneyline outcomes using five different models. The response variable is `home_win`, where `home_win = 1` means the home team won and `home_win = 0` means the home team lost. This is a binary outcome; therefore, the appropriate probability framework is Binomial with one trial.
+
+## 2. Load data and packages
+
+```{r}
+#| warning: false
+#| message: false
+
+# install.packages("tidyverse")
+# install.packages("glmnet")
+# install.packages("ranger")
+# install.packages("xgboost")
+
+library(tidyverse)
+library(glmnet)
+library(ranger)
+library(xgboost)
+
+# Latest dataset provided by Prof Yurko
+nba_games_data <- read_csv("https://raw.githubusercontent.com/ryurko/sports-betting-data/refs/heads/main/basketball/nba_game_model_data_2026_409.csv")
+
+nba_games_data
+```
+
+## 3. Create response variable and folds
+
+I used 5-fold cross-validation so that every observation is used for testing exactly once.
+
+```{r}
+# random seed
+set.seed(122)
+
+nba_games_data <- nba_games_data |>
+  mutate(
+    fold = sample(1:5, n(), replace = TRUE),
+    home_win = as.numeric(outcome == "W")
+  )
+
+table(nba_games_data$fold)
+```
+
+## 4. Choose predictors
+
+```{r}
+selected_predictors <- c(
+  "pct_fg2_diff",
+  "pct_fg3_diff",
+  "tov_diff",
+  "orb_diff",
+  "drb_diff",
+  "stl_diff",
+  "blk_diff",
+  "pts_diff"
+)
+
+# Check that all selected predictors exist in the dataset.
+selected_predictors %in% names(nba_games_data)
+```
+
+To keep the final betting-data collection manageable, I selected 8 basketball statistics that should be relevant to winning: 2-point shooting percentage, 3-point shooting percentage, turnovers, offensive rebounds, defensive rebounds, steals, blocks, and points per 100 possessions. I used these statistics as differences between the home team and the away team (positive values means that the home team has a higher value than the away team). These variables show core components of team performance, including shooting efficiency, ball control, rebounding, defense, and overall scoring ability**.**
+
+## 5. Helper functions
+
+These functions keep the model comparison clean.
+
+```{r}
+# Build a model formula from a response and a vector of predictors.
+make_formula <- function(response, predictors) {
+  as.formula(paste(response, "~", paste(predictors, collapse = " + ")))
+}
+
+# Build model matrix for glmnet/xgboost.
+make_x_matrix <- function(data, predictors) {
+  model.matrix(
+    as.formula(paste("~", paste(predictors, collapse = " + "))),
+    data = data
+  )[, -1, drop = FALSE]
+
+}
+
+# Brier score: the lower the better.
+brier_score <- function(y_true, p_hat) {
+  mean((y_true - p_hat)^2)
+}
+
+# Convert score differential prediction into home win probability.
+# score_diff = home score - away score, so home wins when score_diff > 0.
+score_diff_to_home_prob <- function(pred_mean, sigma) {
+  pnorm(0, mean = pred_mean, sd = sigma, lower.tail = FALSE)
+}
+```
+
+## 6. Compare five models with 5-fold cross-validation
+
+I compare five different models using the same set of basketball statistics described above as predictors:
+
+1.  Logistic regression (baseline)
+2.  Regularized logistic regression (LASSO)
+3.  Random forest probability model
+4.  Gradient boosting (XGBoost)
+5.  Linear regression on `score_diff`, converted to home win probability using the Normal distribution
+
+```{r}
+set.seed(122)
+
+moneyline_cv_results <- map_dfr(sort(unique(nba_games_data$fold)), function(test_fold) {
+  
+  training_data <- nba_games_data |>
+    filter(fold != test_fold)
+  
+  test_data <- nba_games_data |>
+    filter(fold == test_fold)
+  
+  # -------------------------------
+  # Model 1: Logistic regression
+  # -------------------------------
+  logit_fit <- glm(
+    make_formula("home_win", selected_predictors),
+    data = training_data,
+    family = "binomial"
+  )
+  
+  logit_prob <- predict(logit_fit, newdata = test_data, type = "response")
+  
+  # -------------------------------
+  # Model 2: LASSO logistic regression
+  # -------------------------------
+  x_train <- make_x_matrix(training_data, selected_predictors)
+  y_train <- training_data$home_win
+  x_test <- make_x_matrix(test_data, selected_predictors)
+  
+  lasso_fit <- cv.glmnet(
+    x = x_train,
+    y = y_train,
+    family = "binomial",
+    alpha = 1,
+    nfolds = 5
+  )
+  
+  lasso_prob <- as.numeric(
+    predict(lasso_fit, newx = x_test, s = "lambda.min", type = "response")
+  )
+  
+  # -------------------------------
+  # Model 3: Random forest probability model
+  # Ranger needs a factor response for probability = TRUE.
+  # -------------------------------
+  rf_train <- training_data |>
+    mutate(home_win_factor = factor(home_win, levels = c(0, 1)))
+  
+  rf_fit <- ranger(
+    make_formula("home_win_factor", selected_predictors),
+    data = rf_train,
+    probability = TRUE
+  )
+  
+  rf_pred_mat <- predict(rf_fit, data = test_data)$predictions
+  rf_prob <- as.numeric(rf_pred_mat[, "1"])
+  
+  
+  # -------------------------------
+  # Model 4: Gradient boosting with XGBoost
+  # -------------------------------
+
+dtrain <- xgb.DMatrix(data = x_train, label = y_train)
+dtest <- xgb.DMatrix(data = x_test)
+
+xgb_fit <- xgb.train(
+  params = list(
+    objective = "binary:logistic",
+    eval_metric = "logloss",
+    max_depth = 2,
+    eta = 0.05,
+    subsample = 0.8,
+    colsample_bytree = 0.8
+  ),
+  data = dtrain,
+  nrounds = 100,
+  verbose = 0
+)
+
+xgb_prob <- predict(xgb_fit, newdata = dtest)
+  
+  # -------------------------------
+  # Model 5: Linear regression on score_diff
+  # Convert predicted score_diff into home win probability.
+  # -------------------------------
+  lm_score_fit <- lm(
+    make_formula("score_diff", selected_predictors),
+    data = training_data
+  )
+  
+  lm_score_pred <- predict(lm_score_fit, newdata = test_data)
+  lm_score_prob <- score_diff_to_home_prob(
+    pred_mean = lm_score_pred,
+    sigma = summary(lm_score_fit)$sigma
+  )
+  
+  # Return Brier scores for comparison
+  tibble(
+    fold = test_fold,
+    model_type = c(
+      "logistic_regression",
+      "lasso_logistic",
+      "random_forest",
+      "xgboost",
+      "linear_score_diff"
+    ),
+    brier = c(
+      brier_score(test_data$home_win, logit_prob),
+      brier_score(test_data$home_win, lasso_prob),
+      brier_score(test_data$home_win, rf_prob),
+      brier_score(test_data$home_win, xgb_prob),
+      brier_score(test_data$home_win, lm_score_prob)
+    )
+  )
+})
+
+moneyline_cv_results
+```
+
+## 7. Summarize model comparison
+
+```{r}
+# Summarize and show the bounds of Brier scores
+moneyline_cv_summary <- moneyline_cv_results |>
+  group_by(model_type) |>
+  summarize(
+    avg_brier = mean(brier),
+    se_brier = sd(brier) / sqrt(n()),
+    lower = avg_brier - se_brier,
+    upper = avg_brier + se_brier,
+    .groups = "drop"
+  ) |>
+  arrange(avg_brier)
+
+moneyline_cv_summary
+
+selected_model_name <- moneyline_cv_summary |>
+  slice_min(avg_brier, n = 1) |>
+  pull(model_type)
+
+selected_model_name
+```
+
+I evaluated the five models using 5-fold cross-validation and Brier score, since the goal is to evaluate predicted win probabilities. The model with the lowest average Brier score was lasso_logistic, with an average Brier score of 0.2014879 ± 0.003357359. However, its interval overlaps with the intervals for the regular logistic regression model and the linear score-diff model, so I would view the performance difference cautiously. For this project, since LASSO logistic regression had the lowest average Brier score, I will select it as my final model for evaluating the three NBA Moneyline bets.
+
+## 8. Fit the final model on the full dataset
+
+This section trains the final selected model on the entire dataset.
+
+```{r}
+# Final selected model: LASSO logistic regression
+# Based on the cross-validation results, LASSO logistic regression had the lowest average Brier score.
+
+x_full <- make_x_matrix(nba_games_data, selected_predictors)
+y_full <- nba_games_data$home_win
+
+final_lasso <- cv.glmnet(
+  x = x_full,
+  y = y_full,
+  family = "binomial",
+  alpha = 1,
+  nfolds = 5
+)
+
+final_lasso
+```
+
+## 9. Prediction function for new games
+
+This function returns the home team’s estimated win probability using the final selected LASSO logistic regression model.
+
+```{r}
+# This function returns the home team's estimated win probability using the LASSO logistic regression model.
+
+predict_home_win_prob <- function(newdata) {
+  x_new <- make_x_matrix(newdata, selected_predictors)
+  
+  as.numeric(
+    predict(final_lasso,
+            newx = x_new,
+            s = "lambda.min",
+            type = "response")
+  )
+}
+```
+
+## 10. Betting functions: break-even probability and Kelly criterion
+
+```{r}
+# Convert American odds to break-even implied probability.
+break_even_prob <- function(american_odds) {
+  ifelse(
+    american_odds < 0,
+    abs(american_odds) / (abs(american_odds) + 100),
+    100 / (american_odds + 100)
+  )
+}
+
+# Convert American odds to profit per 1 credit wagered.
+profit_per_credit <- function(american_odds) {
+  ifelse(
+    american_odds > 0,
+    american_odds / 100,
+    100 / abs(american_odds)
+  )
+}
+
+# Full Kelly fraction.
+kelly_fraction <- function(p, american_odds) {
+  b <- profit_per_credit(american_odds)
+  q <- 1 - p
+  k <- (b * p - q) / b
+  
+  # If the Kelly fraction is negative, we don't place the bet.
+  pmax(k, 0)
+}
+
+# Fractional Kelly is safer for noisy models.
+fractional_kelly_wager <- function(bankroll, p, american_odds, fraction = 0.5) {
+  bankroll * kelly_fraction(p, american_odds) * fraction
+}
+```
+
+## 11. Input current game statistics from Basketball-Reference
+
+For each variable below, we compute `home - away` to get the diffs.
+
+```{r}
+# Step 1: Enter the current Basketball-Reference stats for each team.
+# Values come from https://www.basketball-reference.com/leagues/NBA_2026.html#all_per_poss_team-opponent.
+
+team_stats <- tibble(
+  team = c("ATL", "NYK", "MIN", "DEN", "PHX", "OKC"),
+  
+  pct_fg2 = c(
+    0.552, # ATL_pct_fg2
+    0.556, # NYK_pct_fg2
+    0.562, # MIN_pct_fg2
+    0.565, # DEN_pct_fg2
+    0.533, # PHX_pct_fg2
+    0.572 # OKC_pct_fg2
+  ),
+  
+  pct_fg3 = c(
+    0.371, # ATL_pct_fg3
+    0.373, # NYK_pct_fg3
+    0.370, # MIN_pct_fg3
+    0.396, # DEN_pct_fg3
+    0.361, # PHX_pct_fg3
+    0.365  # OKC_pct_fg3
+  ),
+  
+  tov = c(
+    13.9, # ATL_tov
+    14.0, # NYK_tov
+    14.7, # MIN_tov
+    12.9, # DEN_tov
+    14.9, # PHX_tov
+    12.6  # OKC_tov
+  ),
+  
+  orb = c(
+    10.8, # ATL_orb
+    13.1, # NYK_orb
+    10.9, # MIN_orb
+    9.8, # DEN_orb
+    13.3, # PHX_orb
+    9.5  # OKC_orb
+  ),
+  
+  drb = c(
+    31.9, # ATL_drb
+    33.9, # NYK_drb
+    32.7, # MIN_drb
+    34.3, # DEN_drb
+    30.9, # PHX_drb
+    34.5  # OKC_drb
+  ),
+  
+  stl = c(
+    9.2, # ATL_stl
+    8.4, # NYK_stl
+    8.7, # MIN_stl
+    6.9, # DEN_stl
+    9.8, # PHX_stl
+    9.7  # OKC_stl
+  ),
+  
+  blk = c(
+    4.6, # ATL_blk
+    4.0, # NYK_blk
+    5.7, # MIN_blk
+    4.0, # DEN_blk
+    4.3, # PHX_blk
+    9.7  # OKC_blk
+  ),
+  
+  pts = c(
+    116.1, # ATL_pts
+    119.8, # NYK_pts
+    116.8, # MIN_pts
+    122.6, # DEN_pts
+    115.4, # PHX_pts
+    118.9  # OKC_pts
+  )
+)
+
+team_stats
+
+```
+
+```{r}
+# Step 2: Set up the games.
+current_matchups <- tibble(
+  game = c(
+    "Knicks at Hawks",
+    "Nuggets at Timberwolves",
+    "Thunder at Suns"
+  ),
+  home_team = c("ATL", "MIN", "PHX"),
+  away_team = c("NYK", "DEN", "OKC")
+)
+
+# Step 3: Join home and away team stats, then compute home - away differences.
+current_games <- current_matchups |>
+  left_join(team_stats, by = c("home_team" = "team")) |>
+  rename_with(~ paste0(.x, "_home"), 
+              .cols = c(pct_fg2, pct_fg3, tov, orb, drb, stl, blk, pts)) |>
+  left_join(team_stats, by = c("away_team" = "team")) |>
+  rename_with(~ paste0(.x, "_away"), 
+              .cols = c(pct_fg2, pct_fg3, tov, orb, drb, stl, blk, pts)) |>
+  mutate(
+    pct_fg2_diff = pct_fg2_home - pct_fg2_away,
+    pct_fg3_diff = pct_fg3_home - pct_fg3_away,
+    tov_diff = tov_home - tov_away,
+    orb_diff = orb_home - orb_away,
+    drb_diff = drb_home - drb_away,
+    stl_diff = stl_home - stl_away,
+    blk_diff = blk_home - blk_away,
+    pts_diff = pts_home - pts_away
+  ) |>
+  select(
+    game, home_team, away_team,
+    pct_fg2_diff, pct_fg3_diff, tov_diff, orb_diff,
+    drb_diff, stl_diff, blk_diff, pts_diff
+  )
+
+current_games
+```
+
+## 12. Evaluate the three Moneyline bets
+
+```{r}
+# Add model probabilities for the home and away team.
+current_games <- current_games |>
+  mutate(
+    home_win_prob = predict_home_win_prob(current_games),
+    away_win_prob = 1 - home_win_prob
+  )
+
+current_games
+
+# Odds table
+# For each game, the home team is listed in current_games$home_team and away team in current_games$away_team.
+bet_odds <- tibble(
+  game = c(
+    "Knicks at Hawks", "Knicks at Hawks",
+    "Nuggets at Timberwolves", "Nuggets at Timberwolves",
+    "Thunder at Suns", "Thunder at Suns"
+  ),
+  team = c(
+    "Knicks", "Hawks",
+    "Nuggets", "Timberwolves",
+    "Thunder", "Suns"
+  ),
+  side = c(
+    "away", "home",
+    "away", "home",
+    "away", "home"
+  ),
+  odds = c(
+    -130, 110,
+    -122, 102,
+    -395, 310
+  )
+)
+
+# Evaluate every possible side in every game.
+bet_evaluation <- bet_odds |>
+  left_join(
+    current_games |>
+      select(game, home_win_prob, away_win_prob),
+    by = "game"
+  ) |>
+  mutate(
+    model_prob = if_else(side == "home", home_win_prob, away_win_prob),
+    break_even = break_even_prob(odds),
+    edge = model_prob - break_even,
+    decision = if_else(edge > 0, "Bet", "No bet"),
+    kelly_full = kelly_fraction(model_prob, odds),
+    kelly_half = 0.5 * kelly_full
+  ) |>
+  arrange(game, desc(model_prob))
+
+bet_evaluation
+```
+
+## 13. Decide wager size using Kelly criterion
+
+Our group has a bankroll of 1000 TartanBet credits.
+
+```{r}
+
+bankroll <- 1000
+
+bet_evaluation <- bet_evaluation |>
+  mutate(
+    suggested_wager = fractional_kelly_wager(
+      bankroll = bankroll,
+      p = model_prob,
+      american_odds = odds,
+      fraction = 0.5
+    ),
+    suggested_wager = if_else(decision == "Bet", suggested_wager, 0)
+  )
+
+bet_evaluation |>
+  select(
+    game,
+    team,
+    odds,
+    model_prob,
+    break_even,
+    edge,
+    decision,
+    kelly_half,
+    suggested_wager
+  )
+```
+
+For each bet, I computed the break-even probability from the American odds and compared it with my model-estimated winning probability. I only place a bet when the model-estimated probability is higher than the break-even probability. For wager sizing, I used the Kelly criterion, but I used half Kelly to reduce risk because the model probabilities are uncertain.
+
+## 14. Final results
+
+**Bet 1: Knicks at Hawks**\
+The break-even probability for Knicks -130 is 0.5652174 and the break-even probability for Hawks +110 is 0.4761905. My model estimated Knicks win probability at 0.5556051 and Hawks win probability at 0.4443949. Both model probabilities are below their corresponding break-even probabilities, so I would not place either side of this bet. The half-Kelly recommended wager was 0 credits, which makes sense since it's not worth it.
+
+**Bet 2: Nuggets at Timberwolves**\
+The break-even probability for Nuggets -122 is 0.5495495 and the break-even probability for Timberwolves +102 is 0.4950495. My model estimated Nuggets win probability at 0.5054787 and Timberwolves win probability at 0.4945213. Both model probabilities are below their corresponding break-even probabilities, so I would not place either side of this bet. The half-Kelly recommended wager was 0 credits.
+
+**Bet 3: Thunder at Suns**\
+The break-even probability for Thunder -395 is 0.7979798 and the break-even probability for Suns +310 is 0.2439024. My model estimated Thunder win probability at 0.8163036 and Suns win probability at 0.1836964. Since Thunder win probability is greater than its break-even probability, I would PLACE the bet on Thunder Win. The half-Kelly fraction was 0.04535145, so with an account of 1000 TartanBet credits, the recommended wager should be about 45.35 credits.
+
+## 15. Reflection: Uncertainty in bet decisions
+
+To account for uncertainty, I compared the cross-validated Brier score intervals across the five models. Although LASSO logistic regression had the lowest average Brier score, its interval overlapped with the intervals for logistic regression and the linear score-diff model a lot. Therefore, the model choice should be viewed cautiously; the other two models may have comparable predictive performance. For the betting decisions, I treated very small positive edges as weak evidence. In this case, only Thunder -395 had a positive edge, but the edge was relatively small, about 0.0183238. As a result, I would place this bet cautiously and use the half-Kelly wager of about 45.35 credits rather than a larger full-Kelly wager.
