@@ -23,7 +23,7 @@ editor: visual
 
 ## 1. Prediction task
 
-For my individual model-based betting section, I focused on predicting NBA Moneyline outcomes using five different models. The response variable is `home_win`, where `home_win = 1` means the home team won and `home_win = 0` means the home team lost. This is a binary outcome; therefore, the appropriate probability framework is Binomial with one trial.
+For my individual model-based betting section, I focused on predicting NBA Moneyline outcomes using five different models. The response variable is `home_win`, where `home_win = 1` means the home team won and `home_win = 0` means the home team lost. This is a binary outcome; therefore, the appropriate probability framework is a Bernoulli distribution, equivalently a Binomial distribution with one trial.
 
 ## 2. Load data and packages
 
@@ -82,7 +82,7 @@ selected_predictors <- c(
 selected_predictors %in% names(nba_games_data)
 ```
 
-To keep the final betting-data collection manageable, I selected 8 basketball statistics that should be relevant to winning: 2-point shooting percentage, 3-point shooting percentage, turnovers, offensive rebounds, defensive rebounds, steals, blocks, and points per 100 possessions. I used these statistics as differences between the home team and the away team (positive values means that the home team has a higher value than the away team). These variables show core components of team performance, including shooting efficiency, ball control, rebounding, defense, and overall scoring ability**.**
+To keep the final betting-data collection manageable, I selected 8 basketball statistics that should be relevant to winning: 2-point shooting percentage, 3-point shooting percentage, turnovers, offensive rebounds, defensive rebounds, steals, blocks, and points per 100 possessions. I used these statistics as differences between the home team and the away team (positive values means that the home team has a higher value than the away team). These variables show core components of team performance, including shooting efficiency, ball control, rebounding, defense, and overall scoring ability.
 
 ## 5. Helper functions
 
@@ -570,14 +570,14 @@ For each bet, I computed the break-even probability from the American odds and c
 ## 14. Final results
 
 **Bet 1: Knicks at Hawks**\
-The break-even probability for Knicks -130 is 0.5652174 and the break-even probability for Hawks +110 is 0.4761905. My model estimated Knicks win probability at 0.5556051 and Hawks win probability at 0.4443949. Both model probabilities are below their corresponding break-even probabilities, so I would not place either side of this bet. The half-Kelly recommended wager was 0 credits, which makes sense since it's not worth it.
+The break-even probability for Knicks -130 is 0.5652174 and the break-even probability for Hawks +110 is 0.4761905. My model estimated Knicks win probability at 0.5554299 and Hawks win probability at 0.4445701. Both model probabilities are below their corresponding break-even probabilities, so I would not place either side of this bet. The half-Kelly recommended wager was 0 credits, which makes sense since it's not worth it.
 
 **Bet 2: Nuggets at Timberwolves**\
-The break-even probability for Nuggets -122 is 0.5495495 and the break-even probability for Timberwolves +102 is 0.4950495. My model estimated Nuggets win probability at 0.5054787 and Timberwolves win probability at 0.4945213. Both model probabilities are below their corresponding break-even probabilities, so I would not place either side of this bet. The half-Kelly recommended wager was 0 credits.
+The break-even probability for Nuggets -122 is 0.5495495 and the break-even probability for Timberwolves +102 is 0.4950495. My model estimated Nuggets win probability at 0.4997339 and Timberwolves win probability at 0.5002661. Since the Timberwolves win probability is slightly greater than its break-even probability, I would place the bet on Timberwolves Win. The half-Kelly fraction was 0.005165462, so with a bankroll of 1000 TartanBet credits, the recommended wager should be about 5 credits.
 
 **Bet 3: Thunder at Suns**\
-The break-even probability for Thunder -395 is 0.7979798 and the break-even probability for Suns +310 is 0.2439024. My model estimated Thunder win probability at 0.8163036 and Suns win probability at 0.1836964. Since Thunder win probability is greater than its break-even probability, I would PLACE the bet on Thunder Win. The half-Kelly fraction was 0.04535145, so with an account of 1000 TartanBet credits, the recommended wager should be about 45.35 credits.
+The break-even probability for Thunder -395 is 0.7979798 and the break-even probability for Suns +310 is 0.2439024. My model estimated Thunder win probability at 0.8267497 and Suns win probability at 0.1732503. Since the Thunder win probability is greater than its break-even probability, I would place the bet on Thunder Win. The half-Kelly fraction was 0.071205499, so with an account of 1000 TartanBet credits, the recommended wager should be about 71 credits.
 
 ## 15. Reflection: Uncertainty in bet decisions
 
-To account for uncertainty, I compared the cross-validated Brier score intervals across the five models. Although LASSO logistic regression had the lowest average Brier score, its interval overlapped with the intervals for logistic regression and the linear score-diff model a lot. Therefore, the model choice should be viewed cautiously; the other two models may have comparable predictive performance. For the betting decisions, I treated very small positive edges as weak evidence. In this case, only Thunder -395 had a positive edge, but the edge was relatively small, about 0.0183238. As a result, I would place this bet cautiously and use the half-Kelly wager of about 45.35 credits rather than a larger full-Kelly wager.
+To account for uncertainty, I compared the cross-validated Brier score intervals across the five models. Although LASSO logistic regression had the lowest average Brier score, its interval overlapped with the intervals for logistic regression and the linear score-diff model a lot. Therefore, the model choice should be viewed cautiously; the other two models may have comparable predictive performance. For the betting decisions, I treated very small positive edges as weak evidence. In this case, Timberwolves +102 and Thunder -395 had positive edges. However, the Timberwolves edge was really small, about 0.00522, so I would treat that bet very cautiously. The Thunder edge was larger, about 0.02877, so it's the stronger betting opportunity. As a result, I would place both bets cautiously using half-Kelly wagers rather than larger full-Kelly wagers.
